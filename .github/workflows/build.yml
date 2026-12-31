@@ -1,0 +1,74 @@
+name: Build ServerLogo LACMod
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build ServerLogo_V8.lacmod
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          ANDROID_JAR=$(find "$SDK_ROOT/platforms" -name "android.jar" | sort -V | tail -n 1)
+          D8=$(find "$SDK_ROOT/build-tools" -name "d8" -type f | sort -V | tail -n 1)
+          rm -rf build dist
+          mkdir -p build/classes build/dex build/script_pkg build/mod_pkg/scripts dist
+          javac -source 8 -target 8 -cp "$ANDROID_JAR" -d build/classes LacPlugin.java PluginContext.java ServerLogoPlugin.java
+          rm -rf build/classes/local
+          "$D8" --min-api 24 --lib "$ANDROID_JAR" --output build/dex build/classes/serverlogo/*.class
+          python3 - << 'PYEOF'
+          import hashlib, json, zipfile
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for c in iter(lambda: f.read(65536), b""):
+                      h.update(c)
+              return h.hexdigest()
+          dex = "build/dex/classes.dex"
+          with open("build/script_pkg/manifest.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "format": "lacscripts",
+                  "format_version": 2,
+                  "runtime": "android-plugin",
+                  "api_version": 1,
+                  "game_version": "2.0.1",
+                  "id": "serverlogo-v8-arm64",
+                  "name": "Server Logo Overlay",
+                  "description": "แสดงโลโก้เซิร์ฟเวอร์บนหน้าจอเกม LAC แบบอยู่ตลอด",
+                  "entry_class": "serverlogo.ServerLogoPlugin",
+                  "files": {"classes.dex": sha(dex)}
+              }, f, ensure_ascii=False, indent=2)
+          szip = "build/mod_pkg/scripts/serverlogo.lacscripts"
+          with zipfile.ZipFile(szip, "w", compression=zipfile.ZIP_DEFLATED) as z:
+              z.write("build/script_pkg/manifest.json", "manifest.json")
+              z.write(dex, "classes.dex")
+          with open("build/mod_pkg/manifest.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "format": "lacmod",
+                  "format_version": 2,
+                  "game_version": "2.0.1",
+                  "catalog_base_sha256": "b82550770625ca19f9969ec7cbdaa75796ef639a7d70c50a89afd3a66800d87e",
+                  "id": "serverlogo-v8",
+                  "name": "Server Logo Overlay",
+                  "description": "แสดงโลโก้เซิร์ฟเวอร์บนหน้าจอเกม LAC ตลอดเวลา",
+                  "type": "obb-overlay",
+                  "entries": [],
+                  "bundled_scripts": [{"source": "scripts/serverlogo.lacscripts", "sha256": sha(szip)}]
+              }, f, ensure_ascii=False, indent=2)
+          with zipfile.ZipFile("dist/ServerLogo_V8.lacmod", "w", compression=zipfile.ZIP_DEFLATED) as z:
+              z.write("build/mod_pkg/manifest.json", "manifest.json")
+              z.write(szip, "scripts/serverlogo.lacscripts")
+          PYEOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServerLogo_V8
+          path: dist/ServerLogo_V8.lacmod
